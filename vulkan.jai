@@ -317,7 +317,9 @@ VulkanThings :: struct {
                                                                   // since the whole struct has only one global instance.
    graphicsQueue:                               VkQueue;
    graphicsQueueTimelineSemaphore:              Semaphore;
-   graphicsQueueSubmitMutex:                    Thread.Mutex;
+   graphicsQueueMutex:                          Thread.Mutex;  // well i have the VK_DEVICE_QUEUE_CREATE_INTERNALLY_SYNCHRONIZED_BIT_KHR bit on. so this protects the graphicsQueueTimelineSemaphore variable but
+                                                               // this lock still needs to cover the vkQueueSubmit otherwise the submission order and the value in cmd.doneTimelineValue might be out of order
+                                                               //          - apila, 28/11/26
 
    gpuPointerToAllocationInfos:                 Table(u64, AllocationInfo); // storing it in a table so i can free it using the pointer returned by GpuMalloc in GpuFree
    gpuPointerToAllocationInfosMutex:            Thread.Mutex; // i have mutex since GpuMalloc and GpuFree can be accessed from multiple threads
@@ -378,6 +380,12 @@ CommandBuffer :: struct {
                               // until it finishes executing. i could have created a command buffer state enum or a boolean
                               // "isRecording" but idk man.
                               //       - apila, 26/03/25
+   toBeFreedArray:           [..] u64;    // this is similar to VulkanThings.toBeFreedQueue.
+                                          // the difference is that you would use this even before you submitted the command buffer.
+                                          // so if you write a function that takes a *CommandBuffer and does submit but calls GpuMalloc
+                                          // then you can just add it here.
+                                          // maybe i will remove VulkanThings.toBeFreedQueue in favor of this.
+                                          //       - apila, 28/11/26
 
    // GpuTimestamp writes query i to timestampQueryPool and copies it to timestampDestinations[i] in Submit.
    // the pool is safe to reset when this command buffer is picked again since it is done executing by then.
@@ -1519,6 +1527,10 @@ TrianglesInfo :: struct {
    // null is valid and means identity matrix.
    transform:           u64; // *VkTransformMatrixKHR
    opaque:              bool = true;
+}
+
+DeferGpuFree :: (cmd: *CommandBuffer, buffers: [] u64) #expand {
+   array_add(*cmd.toBeFreedArray, .. buffers);
 }
 
 DeferGpuFree :: (items: [] ToBeFreedItem) #expand {
@@ -2931,62 +2943,80 @@ Submit :: (cmd: *CommandBuffer, waitSemaphores: [] Semaphore = .{}, signalSemaph
    vkResult := vkEndCommandBuffer(cmd.cmd);
    assert(vkResult == VK_SUCCESS);
 
-   Thread.lock(*vk.graphicsQueueSubmitMutex);
-   defer Thread.unlock(*vk.graphicsQueueSubmitMutex);
+   {
+      Thread.lock(*vk.graphicsQueueMutex);
+      defer Thread.unlock(*vk.graphicsQueueMutex);
 
-   vk.graphicsQueueTimelineSemaphore.value += 1;
-   cmd.doneTimelineValue = vk.graphicsQueueTimelineSemaphore.value;
+      vk.graphicsQueueTimelineSemaphore.value += 1;
+      cmd.doneTimelineValue = vk.graphicsQueueTimelineSemaphore.value;
 
-   commandBufferSubmitInfo: VkCommandBufferSubmitInfo = .{
-      sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
-      pNext = null,
-      commandBuffer = cmd.cmd,
-   };
+      commandBufferSubmitInfo: VkCommandBufferSubmitInfo = .{
+         sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
+         pNext = null,
+         commandBuffer = cmd.cmd,
+      };
 
-   signalSemaphoreSubmitInfos := NewArray(signalSemaphores.count + 1, VkSemaphoreSubmitInfo,, temp);
-   // the queue timeline semaphore is always there
-   signalSemaphoreSubmitInfos[0] = .{
-      sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
-      pNext = null,
-      semaphore = vk.graphicsQueueTimelineSemaphore.semaphore,
-      value = cmd.doneTimelineValue,
-      stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-   };
-
-   for 1..signalSemaphores.count {
-      signalSemaphoreSubmitInfos[it] = .{
+      signalSemaphoreSubmitInfos := NewArray(signalSemaphores.count + 1, VkSemaphoreSubmitInfo,, temp);
+      // the queue timeline semaphore is always there
+      signalSemaphoreSubmitInfos[0] = .{
          sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
          pNext = null,
-         semaphore = signalSemaphores[it - 1].semaphore,
-         value = signalSemaphores[it - 1].value,
+         semaphore = vk.graphicsQueueTimelineSemaphore.semaphore,
+         value = cmd.doneTimelineValue,
          stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
       };
-   };
 
-   waitSemaphoreSubmitInfos := NewArray(waitSemaphores.count, VkSemaphoreSubmitInfo,, temp);
-   for 0..waitSemaphoreSubmitInfos.count - 1 {
-      waitSemaphoreSubmitInfos[it] = .{
-         sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+      for 1..signalSemaphores.count {
+         signalSemaphoreSubmitInfos[it] = .{
+            sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+            pNext = null,
+            semaphore = signalSemaphores[it - 1].semaphore,
+            value = signalSemaphores[it - 1].value,
+            stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+         };
+      };
+
+      waitSemaphoreSubmitInfos := NewArray(waitSemaphores.count, VkSemaphoreSubmitInfo,, temp);
+      for 0..waitSemaphoreSubmitInfos.count - 1 {
+         waitSemaphoreSubmitInfos[it] = .{
+            sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+            pNext = null,
+            semaphore = waitSemaphores[it].semaphore,
+            value = waitSemaphores[it].value,
+            stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+         };
+      };
+
+      submitInfo2: VkSubmitInfo2 = .{
+         sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
          pNext = null,
-         semaphore = waitSemaphores[it].semaphore,
-         value = waitSemaphores[it].value,
-         stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+         commandBufferInfoCount = 1,
+         pCommandBufferInfos = *commandBufferSubmitInfo,
+         signalSemaphoreInfoCount = xx signalSemaphoreSubmitInfos.count,
+         pSignalSemaphoreInfos = signalSemaphoreSubmitInfos.data,
+         waitSemaphoreInfoCount = xx waitSemaphoreSubmitInfos.count,
+         pWaitSemaphoreInfos = waitSemaphoreSubmitInfos.data,
       };
-   };
 
-   submitInfo2: VkSubmitInfo2 = .{
-      sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
-      pNext = null,
-      commandBufferInfoCount = 1,
-      pCommandBufferInfos = *commandBufferSubmitInfo,
-      signalSemaphoreInfoCount = xx signalSemaphoreSubmitInfos.count,
-      pSignalSemaphoreInfos = signalSemaphoreSubmitInfos.data,
-      waitSemaphoreInfoCount = xx waitSemaphoreSubmitInfos.count,
-      pWaitSemaphoreInfos = waitSemaphoreSubmitInfos.data,
-   };
+      vkResult = vkQueueSubmit2(vk.graphicsQueue, 1, *submitInfo2, fence);
+      assert(vkResult == VK_SUCCESS);
+   }
 
-   vkResult = vkQueueSubmit2(vk.graphicsQueue, 1, *submitInfo2, fence);
-   assert(vkResult == VK_SUCCESS);
+   // enquing to free the buffers in toBeFreedArray.
+   // the reason i dont free them in StartCommandRecording, the way i free vk.toBeFreedQueue, is because
+   // if the command buffer is never picked again or if it was a one shot command buffer it would never get freed.
+   // vk.toBeFreedQueue is global and gets freed every time StartCommandRecording gets called no matter what cmd is picked.
+   //       - apila, 28/11/26
+   if cmd.toBeFreedArray.count > 0 {
+      Thread.lock(*vk.toBeFreedQueueLock);
+      defer Thread.unlock(*vk.toBeFreedQueueLock);
+
+      for cmd.toBeFreedArray {
+         Enqueue(*vk.toBeFreedQueue, .{ timelineValue = cmd.doneTimelineValue, buffer = it });
+      }
+
+      array_reset_keeping_memory(*cmd.toBeFreedArray);
+   }
 }
 
 VENDOR_ID_AMD:    u32 : 0x1002;
@@ -3152,6 +3182,7 @@ InitializeVulkanAndWindow :: (settings: InitializationSettings) -> *Window {
       to_c_string(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME,, temp),
       to_c_string(VK_KHR_RAY_QUERY_EXTENSION_NAME,, temp),
       to_c_string(VK_KHR_DEVICE_ADDRESS_COMMANDS_EXTENSION_NAME,, temp),
+      to_c_string(VK_KHR_INTERNALLY_SYNCHRONIZED_QUEUES_EXTENSION_NAME,, temp),
       // VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME // promoted to core in 1.3
    ];
 
@@ -3210,6 +3241,7 @@ InitializeVulkanAndWindow :: (settings: InitializationSettings) -> *Window {
       queueFamilyIndex = vk.graphicsQueueFamilyIndexWithPresentSupport,
       queueCount = 1,
       pQueuePriorities = *queuePriority,
+      flags = VK_DEVICE_QUEUE_CREATE_INTERNALLY_SYNCHRONIZED_BIT_KHR,
    };
 
    deviceFeaturesToEnable: VkPhysicalDeviceFeatures = .{
@@ -3221,9 +3253,15 @@ InitializeVulkanAndWindow :: (settings: InitializationSettings) -> *Window {
       shaderInt16 = xx true,
    };
 
+   internallySynchronizedQueuesFeatures: VkPhysicalDeviceInternallySynchronizedQueuesFeaturesKHR = .{
+      sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INTERNALLY_SYNCHRONIZED_QUEUES_FEATURES_KHR,
+      pNext = null,
+      internallySynchronizedQueues = xx true
+   };
+
    deviceAddressCommandsFeatures: VkPhysicalDeviceDeviceAddressCommandsFeaturesKHR = .{
       sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEVICE_ADDRESS_COMMANDS_FEATURES_KHR,
-      pNext = null,
+      pNext = *internallySynchronizedQueuesFeatures,
       deviceAddressCommands = xx true,
    };
 
@@ -3325,10 +3363,18 @@ InitializeVulkanAndWindow :: (settings: InitializationSettings) -> *Window {
    load_vulkan_device_procedures(vk.device);
    VkSetDebugUtilsObjectNameExt(vk.device, VK_OBJECT_TYPE_DEVICE, xx vk.device, "ApilaVkDevice");
 
-   vkGetDeviceQueue(vk.device, vk.graphicsQueueFamilyIndexWithPresentSupport, 0, *vk.graphicsQueue);
+   deviceQueueInfo: VkDeviceQueueInfo2 = .{
+      sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_INFO_2,
+      pNext = null,
+      flags = VK_DEVICE_QUEUE_CREATE_INTERNALLY_SYNCHRONIZED_BIT_KHR,
+      queueFamilyIndex = vk.graphicsQueueFamilyIndexWithPresentSupport,
+      queueIndex = 0,
+   };
+
+   vkGetDeviceQueue2(vk.device, *deviceQueueInfo, *vk.graphicsQueue);
    VkSetDebugUtilsObjectNameExt(vk.device, VK_OBJECT_TYPE_QUEUE, xx vk.graphicsQueue, "vk.graphicsQueue");
    vk.graphicsQueueTimelineSemaphore = CreateTimelineSemaphore(debugName = "vk.graphicsQueueTimelineSemaphore");
-   Thread.init(*vk.graphicsQueueSubmitMutex);
+   Thread.init(*vk.graphicsQueueMutex);
 
    vulkanFunctions: VmaVulkanFunctions = .{
       vkGetInstanceProcAddr = vkGetInstanceProcAddr,
