@@ -3185,6 +3185,8 @@ InitializeVulkanAndWindow :: (settings: InitializationSettings) -> *Window {
       to_c_string(VK_KHR_INTERNALLY_SYNCHRONIZED_QUEUES_EXTENSION_NAME,, temp),
       to_c_string(VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME,, temp),
       to_c_string(VK_EXT_SHADER_ATOMIC_FLOAT_2_EXTENSION_NAME,, temp),
+      to_c_string(VK_KHR_SHADER_CLOCK_EXTENSION_NAME,, temp),
+      to_c_string(VK_KHR_RAY_TRACING_POSITION_FETCH_EXTENSION_NAME,, temp),
       // VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME // promoted to core in 1.3
    ];
 
@@ -3255,9 +3257,22 @@ InitializeVulkanAndWindow :: (settings: InitializationSettings) -> *Window {
       shaderInt16 = xx true,
    };
 
+   rayTracingPositionFetchFeatures: VkPhysicalDeviceRayTracingPositionFetchFeaturesKHR = .{
+      sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_POSITION_FETCH_FEATURES_KHR,
+      pNext = null,
+      rayTracingPositionFetch = xx true, // blases need VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_DATA_ACCESS_BIT_KHR to fetch from
+   };
+
+   shaderClockFeatures: VkPhysicalDeviceShaderClockFeaturesKHR = .{
+      sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_CLOCK_FEATURES_KHR,
+      pNext = *rayTracingPositionFetchFeatures,
+      shaderSubgroupClock = xx true,
+      shaderDeviceClock = xx true,
+   };
+
    shaderAtomicFloat2Features: VkPhysicalDeviceShaderAtomicFloat2FeaturesEXT = .{
       sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_2_FEATURES_EXT,
-      pNext = null,
+      pNext = *shaderClockFeatures,
       shaderBufferFloat32AtomicMinMax = xx true,
       shaderSharedFloat32AtomicMinMax = xx true,
    };
