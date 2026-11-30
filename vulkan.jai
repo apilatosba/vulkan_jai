@@ -3183,6 +3183,8 @@ InitializeVulkanAndWindow :: (settings: InitializationSettings) -> *Window {
       to_c_string(VK_KHR_RAY_QUERY_EXTENSION_NAME,, temp),
       to_c_string(VK_KHR_DEVICE_ADDRESS_COMMANDS_EXTENSION_NAME,, temp),
       to_c_string(VK_KHR_INTERNALLY_SYNCHRONIZED_QUEUES_EXTENSION_NAME,, temp),
+      to_c_string(VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME,, temp),
+      to_c_string(VK_EXT_SHADER_ATOMIC_FLOAT_2_EXTENSION_NAME,, temp),
       // VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME // promoted to core in 1.3
    ];
 
@@ -3253,9 +3255,25 @@ InitializeVulkanAndWindow :: (settings: InitializationSettings) -> *Window {
       shaderInt16 = xx true,
    };
 
+   shaderAtomicFloat2Features: VkPhysicalDeviceShaderAtomicFloat2FeaturesEXT = .{
+      sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_2_FEATURES_EXT,
+      pNext = null,
+      shaderBufferFloat32AtomicMinMax = xx true,
+      shaderSharedFloat32AtomicMinMax = xx true,
+   };
+
+   shaderAtomicFloatFeatures: VkPhysicalDeviceShaderAtomicFloatFeaturesEXT = .{
+      sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT,
+      pNext = *shaderAtomicFloat2Features,
+      shaderBufferFloat32Atomics = xx true,
+      shaderBufferFloat32AtomicAdd = xx true,
+      shaderSharedFloat32Atomics = xx true,
+      shaderSharedFloat32AtomicAdd = xx true,
+   };
+
    internallySynchronizedQueuesFeatures: VkPhysicalDeviceInternallySynchronizedQueuesFeaturesKHR = .{
       sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INTERNALLY_SYNCHRONIZED_QUEUES_FEATURES_KHR,
-      pNext = null,
+      pNext = *shaderAtomicFloatFeatures,
       internallySynchronizedQueues = xx true
    };
 
@@ -3338,6 +3356,8 @@ InitializeVulkanAndWindow :: (settings: InitializationSettings) -> *Window {
       scalarBlockLayout = xx true,
       shaderInt8 = xx true,
       hostQueryReset = xx true,
+      shaderBufferInt64Atomics = xx true,
+      shaderSharedInt64Atomics = xx true,
    };
 
    vulkan11Features: VkPhysicalDeviceVulkan11Features = .{
