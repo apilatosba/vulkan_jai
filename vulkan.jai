@@ -1652,11 +1652,6 @@ RayHitGroup :: struct {
 // maxRecursionDepth: you know the shaders you have written. ideally it is 1, you only call traceRayEXT inside the raygen shader in a loop.
 //    can be part of dynamic state. but i dont think it makes sense because from the static program you can tell what the maximum is.
 //    you gain zero information about this from the time you create the pipeline and you start to record commands. so i think better specify this at the creation time than at recording time.
-// This currently maps one acceleration structure declared as
-// `layout(set = 0, binding = 0) uniform accelerationStructureEXT ...` in every
-// raygen shader.  It deliberately avoids a shader-side ResourceHeapEXT load of
-// the acceleration structure while still sourcing its descriptor from the
-// resource heap.
 CreateRayTracingPipeline :: (raygens: [][] u8, misses: [][] u8, hitGroups: [] RayHitGroup, maxRecursionDepth: int) -> RayTracingPipeline {
    assert(raygens.count > 0, "raygens.count: %", raygens.count);
    assert(maxRecursionDepth > 0, "maxRecursionDepth: %", maxRecursionDepth);
